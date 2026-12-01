@@ -5,7 +5,7 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input', O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-const SET_NODES = 20e6; // search nodes for the whole set
+const SET_NODES = 21e6; // search nodes for the whole set
 const F = 'URFDLB';
 const w = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(new URL('./solver.wasm', import.meta.url)))).exports;
 w.init();
