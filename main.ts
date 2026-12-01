@@ -125,9 +125,9 @@ function viewsFor(facelets) {
   return [facelets, rotateX(facelets), rotateY(facelets), rotateZ(facelets)].map(orientView);
 }
 
-const PASS1_NODES = 400000;
-const PASS2_NODES = 2500000;
-const PASS3_NODES = 10000000;
+const PASS1_NODES = 200000;
+const PASS2_NODES = 600000;
+const PASS3_NODES = 1500000;
 
 function searchCube(facelets, targetLen, nodes) {
   let best = null;
