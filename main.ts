@@ -1,190 +1,91 @@
-// Multi-view Kociemba two-phase Rubik's Cube solver for make.fun rubiks-cube-solver-01.
-// Built on make.fun's two-phase 1.0.0 tables (cubejs 1.3.2 port, MIT — see NOTICE).
-// Deterministic: fixed node budgets only (no wall clock). Searches several whole-cube
-// orientations and the inverse, keeping the shortest half-turn-metric solution.
+// Two-phase Rubik's Cube solver (Herbert Kociemba's algorithm) for make.fun's rubiks-cube-solver-01.
+// The search core is solver.c, compiled to solver.wasm by build.sh (no libc, no imports). It builds its own tables at
+// start-up: a phase-1 distance table over (flip, slice) symmetry classes x twist, a corner pattern table, and the
+// usual phase-2 tables. This file reads the cubes, makes six views of each (three axes, each for the cube and its
+// inverse), runs one search over all six with a fixed node budget per set (deterministic: it never reads the clock),
+// maps the shortest solution back to the cube's own frame and verifies it by replaying it before writing it.
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Cube, FACES, moveName } from './cube.mjs';
-import { initTables, solve } from './twophase.mjs';
 
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+const SET_NODES = 12_000_000; // search nodes for the whole set, shared across its cubes
+const PHASE2_CAP = 12;
 
-const FACE_IDX = { U: 0, R: 1, F: 2, D: 3, L: 4, B: 5 };
+const wasm = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(new URL('./solver.wasm', import.meta.url)))).exports;
+const mem = () => new Uint8Array(wasm.memory.buffer);
+const i32 = (g) => new Int32Array(wasm.memory.buffer, g.value, 1)[0];
+wasm.init();
 
-const rotCW = (x) => {
-  const m = [6, 3, 0, 7, 4, 1, 8, 5, 2];
-  return m.map((i) => x[i]);
-};
-const rotCCW = (x) => {
-  const m = [2, 5, 8, 1, 4, 7, 0, 3, 6];
-  return m.map((i) => x[i]);
-};
-const rot180 = (x) => {
-  const m = [8, 7, 6, 5, 4, 3, 2, 1, 0];
-  return m.map((i) => x[i]);
-};
+// ---- views ------------------------------------------------------------------------------------
+const rot = (x, m) => m.map((i) => x[i]);
+const CW = [6, 3, 0, 7, 4, 1, 8, 5, 2], CCW = [2, 5, 8, 1, 4, 7, 0, 3, 6], R180 = [8, 7, 6, 5, 4, 3, 2, 1, 0];
+const facesOf = (s) => [0, 1, 2, 3, 4, 5].map((i) => s.slice(9 * i, 9 * i + 9).split(''));
+const joinF = (f) => f.map((x) => x.join('')).join('');
+function rotateX(s) { const [U, R, F, D, L, B] = facesOf(s); return joinF([F, rot(R, CW), D, rot(B, R180), rot(L, CCW), rot(U, R180)]); }
+function rotateZ(s) { const f = facesOf(s); const U = f[0], R = f[1], D = f[3], L = f[4]; f[2] = rot(f[2], CW); f[5] = rot(f[5], CCW); f[1] = rot(U, CW); f[3] = rot(R, CW); f[4] = rot(D, CW); f[0] = rot(L, CW); return joinF(f); }
+function orient(rotated) {
+  const chi = {}, inv = {};
+  for (let i = 0; i < 6; i++) { chi[rotated[9 * i + 4]] = FACES[i]; inv[FACES[i]] = rotated[9 * i + 4]; }
+  const map = Array.from({ length: 18 }, (_, m) => FACES.indexOf(inv[FACES[(m / 3) | 0]]) * 3 + (m % 3));
+  const unmap = []; map.forEach((o, m) => (unmap[o] = m));
+  return { unmap, facelets: rotated.split('').map((c) => chi[c]).join(''), map };
+}
+function inverse(c) {
+  const r = { cp: [], co: [], ep: [], eo: [] };
+  for (let i = 0; i < 8; i++) { r.cp[c.cp[i]] = i; r.co[c.cp[i]] = (3 - c.co[i]) % 3; }
+  for (let i = 0; i < 12; i++) { r.ep[c.ep[i]] = i; r.eo[c.ep[i]] = c.eo[i]; }
+  return r;
+}
+const invMoves = (ms) => ms.slice().reverse().map((m) => m - (m % 3) + (2 - (m % 3)));
 
-function facesOf(s) {
+function makeViews(facelets) {
   const out = [];
-  for (let i = 0; i < 6; i++) out.push(s.slice(9 * i, 9 * i + 9).split(''));
-  return out;
-}
-function joinFaces(faces) {
-  return faces.map((f) => f.join('')).join('');
-}
-
-function rotateX(s) {
-  const f = facesOf(s);
-  const U = f[0].slice(),
-    R = f[1].slice(),
-    F = f[2].slice(),
-    D = f[3].slice(),
-    L = f[4].slice(),
-    B = f[5].slice();
-  return joinFaces([F, rotCW(R), D, rot180(B), rotCCW(L), rot180(U)]);
-}
-
-function rotateY(s) {
-  const f = facesOf(s);
-  f[0] = rotCW(f[0]);
-  f[3] = rotCCW(f[3]);
-  const F = f[2],
-    R = f[1],
-    B = f[5],
-    L = f[4];
-  f[4] = F;
-  f[5] = L;
-  f[1] = B;
-  f[2] = R;
-  return joinFaces(f);
-}
-
-function rotateZ(s) {
-  const f = facesOf(s);
-  f[2] = rotCW(f[2]);
-  f[5] = rotCCW(f[5]);
-  const U = f[0].slice(),
-    R = f[1].slice(),
-    D = f[3].slice(),
-    L = f[4].slice();
-  f[1] = rotCW(U);
-  f[3] = rotCW(R);
-  f[4] = rotCW(D);
-  f[0] = rotCW(L);
-  return joinFaces(f);
-}
-
-function orientView(rotated) {
-  const chi = {};
-  const chiInv = {};
-  for (let i = 0; i < 6; i++) {
-    const color = rotated[9 * i + 4];
-    chi[color] = FACES[i];
-    chiInv[FACES[i]] = color;
-  }
-  const remapped = rotated
-    .split('')
-    .map((c) => chi[c])
-    .join('');
-  return {
-    facelets: remapped,
-    remap: (m) => {
-      const face = FACES[(m / 3) | 0];
-      const power = m % 3;
-      return FACE_IDX[chiInv[face]] * 3 + power;
-    },
-  };
-}
-
-function invertCube(c) {
-  const inv = new Cube();
-  for (let i = 0; i < 8; i++) {
-    inv.cp[c.cp[i]] = i;
-    inv.co[c.cp[i]] = (3 - c.co[i]) % 3;
-  }
-  for (let i = 0; i < 12; i++) {
-    inv.ep[c.ep[i]] = i;
-    inv.eo[c.ep[i]] = c.eo[i];
-  }
-  return inv;
-}
-
-function invertMoves(moves) {
-  const out = new Array(moves.length);
-  for (let i = 0; i < moves.length; i++) {
-    const m = moves[moves.length - 1 - i];
-    const face = (m / 3) | 0;
-    const power = m % 3;
-    out[i] = face * 3 + (power === 1 ? 1 : power === 0 ? 2 : 0);
-  }
-  return out;
-}
-
-function viewsFor(facelets) {
-  return [facelets, rotateX(facelets), rotateY(facelets), rotateZ(facelets)].map(orientView);
-}
-
-const PASS1_NODES = 200000;
-const PASS2_NODES = 600000;
-const PASS3_NODES = 1500000;
-
-function searchCube(facelets, targetLen, nodes) {
-  let best = null;
-  let bestLen = targetLen + 1;
-
-  const trySolve = (cube, remap, invert) => {
-    if (bestLen <= 14) return;
-    const maxLength = Math.min(22, bestLen - 1);
-    if (maxLength < 0) return;
-    const { moves } = solve(cube, { maxLength, nodes, first: false });
-    if (!moves) return;
-    let seq = moves.slice();
-    if (remap) seq = seq.map(remap);
-    if (invert) seq = invertMoves(seq);
-    if (seq.length < bestLen) {
-      best = seq;
-      bestLen = seq.length;
+  for (const r of [facelets, rotateX(facelets), rotateZ(facelets)]) {
+    const o = orient(r), c = Cube.fromFacelets(o.facelets);
+    for (const inv of [false, true]) {
+      const s = inv ? inverse(c) : { cp: c.cp, co: c.co, ep: c.ep, eo: c.eo };
+      out.push({ s, map: o.map, unmap: o.unmap, inv });
     }
-  };
-
-  for (const v of viewsFor(facelets)) {
-    const cube = Cube.fromFacelets(v.facelets);
-    if (!cube) continue;
-    trySolve(cube, v.remap, false);
-    trySolve(invertCube(cube), v.remap, true);
   }
-  return best;
+  for (const v of out) {
+    const others = out.filter((w) => w !== v && w.inv === v.inv);
+    v.others = others.map((w) => ({ w, m: Int32Array.from(v.map.map((o) => w.unmap[o])) }));
+  }
+  return out;
 }
 
-function verify(facelets, moves) {
-  const cube = Cube.fromFacelets(facelets);
-  if (!cube) return false;
-  return cube.apply(moves).isSolved();
+
+function search(views, budget, startLen, first) {
+  const M = mem();
+  const st = wasm.IN_STATE.value, mp = wasm.IN_MAP.value, sb = wasm.IN_SIB.value;
+  views.forEach((v, i) => {
+    M.set([...v.s.cp, ...v.s.co, ...v.s.ep, ...v.s.eo], st + i * 40);
+    v.others.forEach((o, j) => { M.set(o.m, mp + i * 36 + j * 18); M[sb + i * 2 + j] = views.indexOf(o.w); });
+  });
+  wasm.solve(budget, startLen, PHASE2_CAP, first, 63);
+  const used = new Float64Array(wasm.memory.buffer, wasm.OUT_NODES.value, 1)[0];
+  const len = i32(wasm.OUT_LEN);
+  if (len < 0) return { ms: null, used };
+  const v = views[i32(wasm.OUT_VIEW)];
+  let ms = Array.from(mem().subarray(wasm.OUT_MOVES.value, wasm.OUT_MOVES.value + len)).map((m) => v.map[m]);
+  if (v.inv) ms = invMoves(ms);
+  return { ms, used };
 }
 
-initTables();
-
-for (const id of readdirSync(I).sort()) {
+const ids = readdirSync(I).filter((d) => /^i\d+$/.test(d)).sort();
+let left = SET_NODES;
+ids.forEach((id, k) => {
   const facelets = readFileSync(join(I, id, 'cube.txt'), 'utf8').trim();
-  const cube0 = Cube.fromFacelets(facelets);
-  if (cube0 === null) throw new Error(id + '/cube.txt names no cube');
-
-  let best = searchCube(facelets, 22, PASS1_NODES);
-  if (!best || best.length > 19) {
-    const deeper = searchCube(facelets, best ? best.length - 1 : 22, PASS2_NODES);
-    if (deeper && (!best || deeper.length < best.length)) best = deeper;
-  }
-  if (!best || best.length > 17) {
-    const deeper = searchCube(facelets, best ? best.length - 1 : 22, PASS3_NODES);
-    if (deeper && (!best || deeper.length < best.length)) best = deeper;
-  }
-  if (!best) {
-    const { moves } = solve(cube0, { maxLength: 22, first: true });
-    best = moves ?? [];
-  }
-  if (!verify(facelets, best)) throw new Error(id + ': solution failed verification');
-
+  const cube = Cube.fromFacelets(facelets);
+  if (cube === null) throw new Error(id + '/cube.txt names no cube');
+  const views = makeViews(facelets);
+  const budget = Math.max(100_000, Math.floor(left / (ids.length - k)));
+  let r = search(views, budget, 99, 0);
+  left -= r.used;
+  if (!r.ms) r = search(views, 50_000_000, 99, 1); // never reached in practice: first solution of any length
+  if (!cube.apply(r.ms).isSolved()) throw new Error(id + ': solution failed verification');
   mkdirSync(join(O, id), { recursive: true });
-  writeFileSync(join(O, id, 'solution.txt'), best.map(moveName).join(' ') + '\n');
-}
+  writeFileSync(join(O, id, 'solution.txt'), r.ms.map(moveName).join(' ') + '\n');
+});
