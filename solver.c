@@ -1,4 +1,7 @@
-// Two-phase Rubik's Cube search core (Kociemba's algorithm), compiled to WebAssembly for main.ts.
+// Two-phase Rubik's Cube search core (Kociemba's algorithm) for main.ts. Built with Zig 0.13's C compiler
+// (pip install ziglang==0.13.0), exporting init solve IN_STATE IN_MAP IN_SIB OUT_MOVES OUT_LEN OUT_VIEW OUT_NODES:
+//   python3 -m ziglang cc -target wasm32-freestanding -Os -mbulk-memory -nostdlib -Wl,--no-entry \
+//     -Wl,-z,stack-size=1048576 -Wl,--export=init -Wl,--export=solve ... -o solver.wasm solver.c
 #define P1MAXD 7 // phase-1 table exact to depth P1MAXD + 1
 // No libc: tables are built at start-up from the six face turns.
 typedef unsigned char u8; typedef signed char i8; typedef unsigned short u16; typedef int i32;
@@ -105,12 +108,14 @@ static void buildCorner(void) {
 static inline int cdist(int cp, int t) { return CPR[CPCLS[cp] * 2187 + TWC[t * 8 + CPSYM[cp]]]; }
 
 // ---- phase-1 table over (flip, slice) symmetry classes x twist, under the 16 symmetries that keep the U-D axis ----
-// Exact to depth 9 by breadth-first search; every state not reached is at least 10 moves from phase 2 and stored as 10.
+// Exact to depth 8 by breadth-first search; every state not reached is at least 9 moves from phase 2 and stored as 9.
 #define NFS 64430
 static cc S16[16]; static int S16I[16];
 static u16 FSCLS[2048 * 495]; static u8 FSSYM[2048 * 495]; static i32 FSREP[NFS]; static u16 FSSTAB[NFS];
 static u16 TWC16[2187 * 16];
-static u8 P1[NFS * 2187];
+static u8 P1[NFS * 2187 / 2 + 1]; // 4 bits per entry
+#define G1(i) (P1[(i) >> 1] >> (((i) & 1) << 2) & 15)
+#define S1(i, v) (P1[(i) >> 1] = (u8)((P1[(i) >> 1] & (0xf0 >> (((i) & 1) << 2))) | ((v) << (((i) & 1) << 2))))
 static void mmul(const cc *a, const cc *b, cc *r) { // corners may be mirrored (orientation 3..5)
   for (int i = 0; i < 8; i++) { int oa = a->co[b->cp[i]], ob = b->co[i], o;
     r->cp[i] = a->cp[b->cp[i]];
@@ -149,28 +154,29 @@ static void buildP1(void) {
   }
 }
 static void buildP1b(void) {
-  memset(P1, P1MAXD + 2, sizeof P1);
-  P1[0] = 0; LA[0] = 0; int na = 1;
+  memset(P1, (P1MAXD + 2) * 17, sizeof P1);
+  S1(0, 0); LA[0] = 0; int na = 1;
   u32 *cur = LA, *nxt = LB;
   for (int d = 0; d <= P1MAXD; d++) {
     int nn = 0;
     int scan = d == P1MAXD; long n = scan ? (long)NFS * 2187 : na;
     for (long q = 0; q < n; q++) {
-      u32 i; if (scan) { if (P1[q] != P1MAXD) continue; i = (u32)q; } else i = cur[q];
+      u32 i; if (scan) { if (G1((u32)q) != P1MAXD) continue; i = (u32)q; } else i = cur[q];
       int cl = i / 2187, tw = i - cl * 2187, fs = FSREP[cl], sl = fs >> 11, fl = fs & 2047;
       for (int m = 0; m < 18; m++) {
         int f2 = SL[sl * 18 + m] * 2048 + FL[fl * 18 + m], tw2 = TW[tw * 18 + m];
         int k2 = FSCLS[f2], tt = TWC16[tw2 * 16 + FSSYM[f2]];
         u32 j = (u32)k2 * 2187 + tt;
-        if (P1[j] == P1MAXD + 2) { P1[j] = d + 1; if (d < P1MAXD - 1) nxt[nn++] = j; }
+        if (G1(j) == P1MAXD + 2) { S1(j, d + 1); if (d < P1MAXD - 1) nxt[nn++] = j; }
         int st = FSSTAB[k2];
-        if (st != 1) for (int s = 1; s < 16; s++) if (st >> s & 1) { u32 j2 = (u32)k2 * 2187 + TWC16[tt * 16 + s]; if (P1[j2] == P1MAXD + 2) { P1[j2] = d + 1; if (d < P1MAXD - 1) nxt[nn++] = j2; } }
+        if (st != 1) for (int s = 1; s < 16; s++) if (st >> s & 1) { u32 j2 = (u32)k2 * 2187 + TWC16[tt * 16 + s]; if (G1(j2) == P1MAXD + 2) { S1(j2, d + 1); if (d < P1MAXD - 1) nxt[nn++] = j2; } }
       }
     }
     u32 *sw = cur; cur = nxt; nxt = sw; na = nn;
   }
 }
-static inline int p1of(int t, int f, int ss) { int fs = (ss / 24) * 2048 + f; return P1[(u32)FSCLS[fs] * 2187 + TWC16[t * 16 + FSSYM[fs]]]; }
+static inline int p1of(int t, int f, int ss) { int fs = (ss / 24) * 2048 + f; u32 i = (u32)FSCLS[fs] * 2187 + TWC16[t * 16 + FSSYM[fs]]; return G1(i); }
+
 
 void init(void) {
   for (int n = 0; n < 13; n++) for (int k = 0; k < 13; k++) Cn[n][k] = k == 0 ? 1 : n == 0 ? 0 : Cn[n - 1][k - 1] + Cn[n - 1][k];
@@ -234,7 +240,8 @@ static void phase1(int g, int rem, int lf) {
   if (rem == 0) { leaf(sC[g], sS[g], lf); return; }
   if (++nodes > limit) { aborted = 1; return; }
   int t = sT[g], f = sF[g], ss = sS[g], cp = sC[g], tb = bT[g], fb = bF[g], sb = bS[g], tc = cT[g], fc2 = cF[g], sc = cS[g];
-  int tot = bestLen - 2 - g;
+  int pmax = bestLen - 1 - D1; if (pmax > maxP2cap) pmax = maxP2cap;
+  int tot = rem - 1 + pmax; // moves a child may still need: rest of phase 1 plus phase 2
   int hv[18];
   if (rem <= P1MAXD + 2) // batch the phase-1 table reads so the memory system can overlap them
     for (int m = 0; m < 18; m++) { int fc = m / 3; if (fc == lf || fc == lf - 3) continue; if (rem == 1 && (fc == 0 || fc == 3 || m % 3 == 1)) continue;
@@ -261,6 +268,7 @@ static void phase1(int g, int rem, int lf) {
 }
 
 static cc viewc(int v) { cc s; const u8 *p = IN_STATE + v * 40; for (int i = 0; i < 8; i++) { s.cp[i] = p[i]; s.co[i] = p[8 + i]; } for (int i = 0; i < 12; i++) { s.ep[i] = p[16 + i]; s.eo[i] = p[28 + i]; } return s; }
+
 
 // budget in nodes; startLen: only solutions shorter than this are wanted (99 = any)
 void solve(double budget, int startLen, int cap, int first, int mask) {
