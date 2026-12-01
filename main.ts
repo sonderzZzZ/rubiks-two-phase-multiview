@@ -10,7 +10,7 @@ import { Cube, FACES, moveName } from './cube.mjs';
 
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-const SET_NODES = 12_000_000; // search nodes for the whole set, shared across its cubes
+const SET_NODES = 18_000_000; // search nodes for the whole set, shared across its cubes
 const PHASE2_CAP = 12;
 
 const wasm = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(new URL('./solver.wasm', import.meta.url)))).exports;

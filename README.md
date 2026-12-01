@@ -15,5 +15,5 @@ other two axes' phase-1 tables and the corner table bound the total length, so e
 only looks for shorter ones. The work is a fixed node budget for the set (no clock), so two runs answer the same.
 `main.ts` maps the best solution back to the cube's frame and replays it with `cube.mjs` before writing it.
 
-Run: `MAKEFUN_INPUT_DIR=practice/input MAKEFUN_OUTPUT_DIR=out node main.ts`. Practice set: 816,714 (house baseline
-564,967), 16.8 moves on average, about 9 s on one core.
+Run: `MAKEFUN_INPUT_DIR=practice/input MAKEFUN_OUTPUT_DIR=out node main.ts`. Practice set: 822,408 (house baseline
+564,967), 16.7 moves on average, about 14 s on one core.

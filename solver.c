@@ -237,7 +237,8 @@ static void phase1(int g, int rem, int lf) {
   int tot = bestLen - 2 - g;
   int hv[18];
   if (rem <= P1MAXD + 2) // batch the phase-1 table reads so the memory system can overlap them
-    for (int m = 0; m < 18; m++) { int nt = TW[t * 18 + m], nf = FL[f * 18 + m], ns = SS[ss * 18 + m]; hv[m] = p1of(nt, nf, ns); }
+    for (int m = 0; m < 18; m++) { int fc = m / 3; if (fc == lf || fc == lf - 3) continue; if (rem == 1 && (fc == 0 || fc == 3 || m % 3 == 1)) continue;
+      int nt = TW[t * 18 + m], nf = FL[f * 18 + m], ns = SS[ss * 18 + m]; hv[m] = p1of(nt, nf, ns); }
   for (int m = 0; m < 18; m++) {
     int fc = m / 3;
     if (fc == lf || fc == lf - 3) continue;
